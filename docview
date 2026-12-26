@@ -1,0 +1,341 @@
+#!/usr/bin/python3 -I
+"""Open any file in the reader picked for its type: in a Herdr pane beside Yazi, or in this terminal outside Herdr.
+
+docview study [FOLDER]  new Herdr tab with a narrow Yazi browser in FOLDER
+docview open FILE...    called by Yazi: open each file in its reader; focus stays in Yazi
+docview convert FILE    print the reader or desktop app and the file it would open, converting first if needed
+"""
+import fcntl, hashlib, json, os, re, shlex, shutil, subprocess as sp, sys, time, tomllib
+from pathlib import Path
+
+# The link path, not the resolved one, so panes keep working when the repo behind it moves.
+SELF = Path(os.path.abspath(sys.argv[0]))
+HERE = Path(__file__).resolve().parent
+YAZI_CONFIG = Path(os.environ.get('DOCVIEW_YAZI_CONFIG') or HERE / 'yazi')
+HERDR = os.environ.get('HERDR_BIN_PATH') or 'herdr'
+BROWSER_SHARE = 0.2
+# Cells are about twice as tall as wide: a pane splits side by side only when it is wider than it is tall on screen.
+SIDE_BY_SIDE = 2.0
+
+KIND = {'pdf': 'pdf', 'md': 'markdown', 'markdown': 'markdown', 'svg': 'svg',
+        'csv': 'table', 'tsv': 'table', 'xlsx': 'table', 'xlsm': 'table', 'xls': 'table',
+        'docx': 'word', 'doc': 'word', 'odt': 'word', 'rtf': 'word',
+        'pptx': 'deck', 'ppt': 'deck', 'odp': 'deck'}
+KIND.update(dict.fromkeys('png jpg jpeg gif webp bmp tif tiff avif'.split(), 'image'))
+KIND.update(dict.fromkeys('stl ply glb drc'.split(), 'mesh'))
+KIND.update(dict.fromkeys('step stp iges igs brep brp fcstd 3mf'.split(), 'cad'))
+KIND.update({'f3d': 'fusion', 'amf': 'still', 'dxf': 'still'})
+READERS = {'pdf': [['farleaf']], 'markdown': [['ada'], ['nvim']], 'image': [['qpic']], 'svg': [['shw']],
+           'table': [['datui']], 'text': [['nvim']], 'word': [['farleaf']], 'deck': [['farleaf']],
+           'mesh': [['meshtui']], 'cad': [['meshtui']], 'fusion': [['meshtui']], 'still': [['qpic']]}
+# Tools a kind needs besides its reader; without them the system opener takes the file.
+NEEDS = {'cad': ['bwrap', 'freecadcmd', 'f3d', 'qpic'], 'fusion': ['bwrap', 'freecadcmd', 'qpic'], 'still': ['bwrap', 'f3d']}
+TEXT_TYPES = ('application/json', 'application/xml', 'application/x-yaml', 'application/toml', 'inode/x-empty')
+CONFIG = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'docview' / 'config.toml'
+SETTINGS = tomllib.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR') or '/tmp') / 'docview'
+# f3d2step is a single script with no install of its own, so its path comes from the config file.
+F3D2STEP = os.environ.get('DOCVIEW_F3D2STEP') or SETTINGS.get('f3d2step')
+F3D2STEP = Path(F3D2STEP).expanduser().resolve() if F3D2STEP else None
+# meshtui holds about 340 bytes a triangle while drawing (9.7 GB for 28.8 million), so bigger meshes stay out of the pane.
+MESH_LIMIT = 5_000_000
+# Bytes a triangle, for formats whose header gives no count: ASCII STL, OBJ, Draco and the rest.
+TRIANGLE_BYTES = {'.stl': 250, '.obj': 40, '.drc': 2}
+
+
+def herdr(*args):
+    out = sp.run([HERDR, *args], capture_output=True, text=True, check=True, timeout=10).stdout
+    return json.loads(out)['result'] if out.startswith('{') else out
+
+
+def kind_of(path):
+    k = KIND.get(path.suffix.lower().lstrip('.'))
+    if k:
+        return k
+    mime = sp.run(['file', '-b', '--mime-type', '--', str(path)], capture_output=True, text=True).stdout.strip()
+    is_text = mime.startswith('text/') or mime in TEXT_TYPES
+    # Many .obj files are compiler output, not Wavefront meshes; only a text .obj is a mesh.
+    if path.suffix.lower() == '.obj':
+        return 'mesh' if is_text else None
+    return 'text' if is_text else None
+
+
+def reader(kind):
+    if not all(shutil.which(t) for t in NEEDS.get(kind, [])):
+        return None
+    return next((r for r in READERS.get(kind, []) if shutil.which(r[0])), None)
+
+
+def study(folder='.'):
+    folder = Path(folder).resolve()
+    tab = herdr('tab', 'create', '--workspace', os.environ['HERDR_WORKSPACE_ID'], '--cwd', str(folder),
+                '--label', folder.name, '--env', 'DOCVIEW=1', '--focus')
+    pane = tab['root_pane']['pane_id']
+    herdr('pane', 'rename', pane, 'Files')
+    herdr('pane', 'run', pane, 'exec ' + shlex.quote(str(SELF)) + ' browse')
+
+
+def browse():
+    os.environ['YAZI_CONFIG_HOME'] = str(YAZI_CONFIG)
+    os.execvp('yazi', ['yazi'])
+
+
+def window_app(path, kind):
+    """A desktop app for what no pane reader takes: f3d for meshes too big for meshtui, else the system's default app."""
+    if not reader(kind):
+        return ['xdg-open']
+    if kind == 'mesh' and shutil.which('f3d') and triangles(path) > MESH_LIMIT:
+        return ['f3d']
+    return None
+
+
+def start(cmd, path):
+    sp.Popen([*cmd, str(path)], stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
+
+
+def open_beside(path):
+    browser = os.environ['HERDR_PANE_ID']
+    window = window_app(path, kind_of(path))
+    if window:
+        return start(window, path)
+    # The path travels as an environment value, never as typed shell text.
+    env = ['--env', f'DOCVIEW_FILE={path}', '--env', 'DOCVIEW=1']
+    panes = herdr('pane', 'layout', '--pane', browser)['layout']['panes']
+    # Only readers this browser opened take new splits, never a chat or an editor sharing the tab.
+    mine = RUNTIME / 'readers' / browser.replace(':', '_')
+    known = set(mine.read_text().split()) if mine.exists() else set()
+    docs = [p for p in panes if p['pane_id'] in known]
+    study = 'DOCVIEW' in os.environ
+    if docs or not study:
+        big = max(docs or [p for p in panes if p['pane_id'] == browser], key=lambda p: p['rect']['width'] * p['rect']['height'])
+        way = 'right' if big['rect']['width'] >= SIDE_BY_SIDE * big['rect']['height'] else 'down'
+        pane = herdr('pane', 'split', big['pane_id'], '--direction', way, '--ratio', '0.5', *env, '--no-focus')['pane']['pane_id']
+    else:
+        # The study tab's first reader. Splits only open to the right, and a move within one tab changes nothing:
+        # split, then swap places, so the browser keeps the right fifth.
+        pane = herdr('pane', 'split', browser, '--direction', 'right', '--ratio', str(1 - BROWSER_SHARE),
+                     *env, '--no-focus')['pane']['pane_id']
+    try:
+        if study and not docs:
+            herdr('pane', 'swap', '--source-pane', browser, '--target-pane', pane)
+        herdr('pane', 'rename', pane, path.name)
+        herdr('pane', 'run', pane, 'exec ' + shlex.quote(str(SELF)) + ' read')
+    except Exception:
+        herdr('pane', 'close', pane)
+        raise
+    mine.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    mine.write_text('\n'.join([p['pane_id'] for p in docs] + [pane]) + '\n')
+
+
+def open_here(path):
+    """Outside Herdr: the reader takes this terminal until it exits; a desktop app opens its own window."""
+    window = window_app(path, kind_of(path))
+    # Yazi gives a command the terminal only when it blocks; otherwise the file goes to a desktop app.
+    if window or not sys.stdin.isatty():
+        return start(window or ['xdg-open'], path)
+    sp.run([str(SELF), 'read'], env=dict(os.environ, DOCVIEW_FILE=str(path)))
+
+
+def office(path, kind):
+    """Convert a Word document or a deck to a PDF in the runtime folder, reusing a copy newer than the source."""
+    import uno
+    from com.sun.star.beans import PropertyValue as PV
+    rt = RUNTIME
+    out = rt / hashlib.sha256(str(path).encode()).hexdigest()[:16] / (path.stem + '.pdf')
+    if out.exists() and out.stat().st_mtime >= path.stat().st_mtime:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    print(f'Converting {path.name}', flush=True)
+    # One shared LibreOffice profile keeps each start near a second; the lock stops two panes using it at once.
+    lock = open(rt / 'office.lock', 'w')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    pipe = f'docview{os.getpid()}'
+    proc = sp.Popen(['soffice', '-env:UserInstallation=' + (rt / 'office').as_uri(), '--headless', '--invisible',
+                     '--nodefault', '--nofirststartwizard', '--norestore',
+                     f'--accept=pipe,name={pipe};urp;StarOffice.ComponentContext'],
+                    stdout=sp.DEVNULL, stderr=sp.DEVNULL, env=dict(os.environ, SAL_USE_VCLPLUGIN='svp'))
+    try:
+        local = uno.getComponentContext()
+        resolver = local.ServiceManager.createInstanceWithContext('com.sun.star.bridge.UnoUrlResolver', local)
+        for _ in range(150):
+            try:
+                ctx = resolver.resolve(f'uno:pipe,name={pipe};urp;StarOffice.ComponentContext')
+                break
+            except Exception:
+                time.sleep(0.1)
+        desk = ctx.ServiceManager.createInstanceWithContext('com.sun.star.frame.Desktop', ctx)
+        props = [PV('Hidden', 0, True, 0), PV('ReadOnly', 0, True, 0),
+                 PV('MacroExecutionMode', 0, uno.getConstantByName('com.sun.star.document.MacroExecMode.NEVER_EXECUTE'), 0),
+                 PV('UpdateDocMode', 0, uno.getConstantByName('com.sun.star.document.UpdateDocMode.NO_UPDATE'), 0)]
+        doc = desk.loadComponentFromURL(path.as_uri(), '_blank', 0, tuple(props))
+        if kind == 'word':
+            flt, data = 'writer_pdf_Export', [PV('ExportNotes', 0, False, 0), PV('ExportNotesInMargin', 0, True, 0)]
+        else:
+            # Notes pages: each slide above its speaker notes.
+            flt, data = 'impress_pdf_Export', [PV('ExportNotesPages', 0, True, 0), PV('ExportOnlyNotesPages', 0, True, 0),
+                                               PV('ExportNotes', 0, False, 0)]
+        data += [PV('ExportBookmarks', 0, True, 0), PV('UseTaggedPDF', 0, True, 0)]
+        part = out.with_suffix('.part')
+        doc.storeToURL(part.as_uri(), (PV('FilterName', 0, flt, 0),
+                                       PV('FilterData', 0, uno.Any('[]com.sun.star.beans.PropertyValue', tuple(data)), 0)))
+        doc.close(True)
+        desk.terminate()
+        proc.wait(timeout=10)
+        part.replace(out)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    return out
+
+
+def sandboxed(cmd, src, out_dir, ro=(), setenv=(), timeout=600):
+    """Run a converter offline under a memory cap: no home, the source and tools read-only, only out_dir writable."""
+    home = str(Path.home())
+    args = ['bwrap', '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib',
+            '--symlink', 'usr/lib', '/lib64', '--symlink', 'usr/bin', '/sbin', '--ro-bind', '/etc', '/etc',
+            '--ro-bind', '/sys', '/sys', '--proc', '/proc', '--dev', '/dev', '--dev-bind-try', '/dev/dri', '/dev/dri',
+            '--tmpfs', '/tmp', '--tmpfs', '/run', '--tmpfs', '/home', '--dir', home, '--setenv', 'HOME', home,
+            '--ro-bind', str(src), str(src), '--bind', str(out_dir), str(out_dir)]
+    for p in ro:
+        args += ['--ro-bind', str(p), str(p)]
+    for k, v in setenv:
+        args += ['--setenv', k, str(v)]
+    args += ['--unshare-all', '--die-with-parent', '--new-session', *map(str, cmd)]
+    # A memory cap of its own, so a huge model stops this converter instead of crowding the machine.
+    sp.run(['systemd-run', '--user', '--scope', '--quiet', '-p', 'MemoryMax=8G', *args],
+           stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=timeout, check=True)
+
+
+def fresh(out, src):
+    return out.exists() and out.stat().st_mtime >= src.stat().st_mtime
+
+
+def to_mesh(src, out):
+    """CAD (STEP, IGES, BREP, FreeCAD, 3MF) to an STL through FreeCAD's own readers."""
+    script, freecad = HERE / 'freecad_mesh.py', Path(shutil.which('freecadcmd')).resolve()
+    part = out.with_suffix('.part.stl')
+    part.unlink(missing_ok=True)
+    sandboxed([freecad, script], src, out.parent, ro=[script, freecad.parents[1]],
+              setenv=[('DOCVIEW_SRC', src), ('DOCVIEW_OUT', part)])
+    part.replace(out)
+    return out
+
+
+def to_step(src, out):
+    """Fusion to STEP with f3d2step, which reads only the bodies Fusion stores as .smbh."""
+    if not F3D2STEP:
+        raise RuntimeError(f'no f3d2step path in {CONFIG}')
+    part = out.with_suffix('.part.step')
+    part.unlink(missing_ok=True)
+    sandboxed([sys.executable, '-I', F3D2STEP, src, part], src, out.parent, ro=[F3D2STEP.parent], timeout=120)
+    part.replace(out)
+    return out
+
+
+def to_still(src, out):
+    f3d = Path(shutil.which('f3d')).resolve()
+    part = out.with_suffix('.part.png')
+    part.unlink(missing_ok=True)
+    sandboxed([f3d, '--rendering-backend', 'egl', '--resolution', '1600,1200', '--output', part, src], src, out.parent,
+              ro=[f3d.parents[1]], timeout=120)
+    part.replace(out)
+    return out
+
+
+def fusion_preview(src, out):
+    """The small picture Fusion saves in some designs, for when f3d2step cannot read the bodies."""
+    import zipfile
+    with zipfile.ZipFile(src) as z:
+        names = [n for n in z.namelist() if n.endswith('Previews/small.png') and z.getinfo(n).file_size < 10_000_000]
+        if not names:
+            raise RuntimeError('no body f3d2step can read and no preview picture')
+        out.write_bytes(z.read(names[0]))
+    return out
+
+
+def triangles(path):
+    """The count a binary STL or PLY header gives, else an estimate from the file's size."""
+    size, ext = path.stat().st_size, path.suffix.lower()
+    with path.open('rb') as f:
+        head = f.read(65536)
+    if ext == '.stl' and len(head) >= 84 and 84 + 50 * int.from_bytes(head[80:84], 'little') == size:
+        return int.from_bytes(head[80:84], 'little')
+    face = re.search(rb'element face (\d+)', head) if ext == '.ply' else None
+    return int(face[1]) if face else size // TRIANGLE_BYTES.get(ext, 20)
+
+
+def for_meshtui(mesh):
+    n = triangles(mesh)
+    if n > MESH_LIMIT:
+        raise RuntimeError(f'{mesh.stat().st_size / 1e9:.1f} GB and about {n / 1e6:.0f} million triangles, '
+                           f'more than meshtui can hold (limit {MESH_LIMIT / 1e6:.0f} million)')
+    return ['meshtui'], mesh
+
+
+def model(path, kind):
+    """Pick the reader and file for a 3D model: a mesh for meshtui, else a picture for qpic (f3d's, or Fusion's own preview)."""
+    if kind == 'mesh':
+        return for_meshtui(path)
+    out = RUNTIME / hashlib.sha256(str(path).encode()).hexdigest()[:16]
+    out.mkdir(parents=True, exist_ok=True, mode=0o700)
+    stl, png = out / (path.stem + '.stl'), out / (path.stem + '.png')
+    if kind != 'still':
+        try:
+            if not fresh(stl, path):
+                print(f'Converting {path.name}', flush=True)
+                to_mesh(to_step(path, out / (path.stem + '.step')) if kind == 'fusion' else path, stl)
+            return for_meshtui(stl)
+        except Exception as e:
+            why = ('too slow' if isinstance(e, sp.TimeoutExpired) else
+                   f'exit {e.returncode}' if isinstance(e, sp.CalledProcessError) else str(e))
+            print(f'No mesh from {path.name} ({why}); showing a picture instead', flush=True)
+    if fresh(png, path):
+        return ['qpic'], png
+    return ['qpic'], fusion_preview(path, png) if kind == 'fusion' else to_still(path, png)
+
+
+def target_of(path):
+    kind = kind_of(path)
+    if kind in ('word', 'deck'):
+        return reader(kind), office(path, kind)
+    if kind in ('mesh', 'cad', 'fusion', 'still'):
+        return model(path, kind)
+    return reader(kind), path
+
+
+def read():
+    path = Path(os.environ['DOCVIEW_FILE'])
+    for k in [k for k in os.environ if k.startswith(('HERDR_', 'DOCVIEW'))]:
+        del os.environ[k]
+    try:
+        cmd, target = target_of(path)
+        os.execvp(cmd[0], cmd + [str(target)])
+    except Exception as e:
+        print(f'Could not open {path.name}: {e}', file=sys.stderr)
+        input('Press Enter to close.')
+
+
+def main():
+    cmd, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ('', [])
+    if cmd == 'study' and len(args) <= 1:
+        study(*args)
+    elif cmd == 'browse':
+        browse()
+    elif cmd == 'open' and args:
+        for a in args:
+            (open_beside if 'HERDR_PANE_ID' in os.environ else open_here)(Path(a).resolve())
+    elif cmd == 'read':
+        read()
+    elif cmd == 'convert' and len(args) == 1:
+        path = Path(args[0]).resolve()
+        window = window_app(path, kind_of(path))
+        try:
+            r, target = (window, path) if window else target_of(path)
+        except Exception as e:
+            sys.exit(f'Could not open {path.name}: {e}')
+        print(r[0], target)
+    else:
+        sys.exit(__doc__)
+
+
+main()

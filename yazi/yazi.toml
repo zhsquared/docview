@@ -1,0 +1,13 @@
+# Study browser: one column, no preview; files open in reader panes beside it.
+[mgr]
+ratio = [0, 1, 0]
+
+[opener]
+docview = [
+	{ run = "docview open %s", desc = "Open beside the browser", for = "unix" },
+]
+
+[open]
+prepend_rules = [
+	{ url = "*", use = [ "docview", "open", "reveal" ] },
+]
