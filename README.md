@@ -26,6 +26,8 @@ Open any file from [Yazi](https://github.com/sxyazi/yazi) in the reader picked f
 | STEP, IGES, BREP, FreeCAD, 3MF | FreeCAD meshes it, then meshtui; f3d's picture in qpic if that fails |
 | Fusion (`.f3d`) | [f3d2step](https://github.com/J-W-Smith/f3d2step)'s STEP, FreeCAD's mesh, then meshtui; Fusion's own preview picture if that fails |
 | AMF, DXF | f3d's picture in qpic |
+| HTML | [Nyala](https://github.com/wimpysworld/nyala), a Chromium browser drawn in the terminal |
+| Jupyter notebooks | Nyala, on the notebook's page in a running JupyterLab whose root holds it, to edit and run it; else Neovim |
 | Other text | Neovim |
 
 To add a reader: put the extension in `KIND` and the command in `READERS` at the top of `docview`, then check it with `docview convert FILE`.
@@ -40,7 +42,7 @@ docview convert FILE    print the reader or desktop app and the file it would op
 
 ## Install
 
-Needs Python 3.11 or later and Yazi; Herdr for panes; and the readers you want. Word and PowerPoint need LibreOffice. CAD files need FreeCAD, Bubblewrap and systemd. Fusion files need f3d2step. Pictures of models need f3d.
+Needs Python 3.11 or later and Yazi; Herdr for panes; and the readers you want. Word and PowerPoint need LibreOffice. CAD files need FreeCAD, Bubblewrap and systemd. Fusion files need f3d2step. Pictures of models need f3d. HTML and notebooks need Nyala and a Chromium-based browser for it to drive; notebooks also need a running JupyterLab.
 
 ```sh
 git clone https://github.com/zhsquared/docview.git

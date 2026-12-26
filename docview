@@ -5,7 +5,7 @@ docview study [FOLDER]  new Herdr tab with a narrow Yazi browser in FOLDER
 docview open FILE...    called by Yazi: open each file in its reader; focus stays in Yazi
 docview convert FILE    print the reader or desktop app and the file it would open, converting first if needed
 """
-import fcntl, hashlib, json, os, re, shlex, shutil, subprocess as sp, sys, time, tomllib
+import fcntl, hashlib, json, os, re, shlex, shutil, subprocess as sp, sys, time, tomllib, urllib.parse
 from pathlib import Path
 
 # The link path, not the resolved one, so panes keep working when the repo behind it moves.
@@ -24,10 +24,14 @@ KIND = {'pdf': 'pdf', 'md': 'markdown', 'markdown': 'markdown', 'svg': 'svg',
 KIND.update(dict.fromkeys('png jpg jpeg gif webp bmp tif tiff avif'.split(), 'image'))
 KIND.update(dict.fromkeys('stl ply glb drc'.split(), 'mesh'))
 KIND.update(dict.fromkeys('step stp iges igs brep brp fcstd 3mf'.split(), 'cad'))
-KIND.update({'f3d': 'fusion', 'amf': 'still', 'dxf': 'still'})
+KIND.update({'f3d': 'fusion', 'amf': 'still', 'dxf': 'still', 'ipynb': 'notebook'})
+KIND.update(dict.fromkeys('html htm xhtml'.split(), 'web'))
 READERS = {'pdf': [['farleaf']], 'markdown': [['ada'], ['nvim']], 'image': [['qpic']], 'svg': [['shw']],
            'table': [['datui']], 'text': [['nvim']], 'word': [['farleaf']], 'deck': [['farleaf']],
-           'mesh': [['meshtui']], 'cad': [['meshtui']], 'fusion': [['meshtui']], 'still': [['qpic']]}
+           'mesh': [['meshtui']], 'cad': [['meshtui']], 'fusion': [['meshtui']], 'still': [['qpic']],
+           'web': [['nyala']], 'notebook': [['nyala']]}
+# Nyala chooses a way of drawing that suits Herdr only when it sees HERDR_ENV and HERDR_PANE_ID, so it keeps them.
+HERDR_AWARE = {'nyala'}
 # Tools a kind needs besides its reader; without them the system opener takes the file.
 NEEDS = {'cad': ['bwrap', 'freecadcmd', 'f3d', 'qpic'], 'fusion': ['bwrap', 'freecadcmd', 'qpic'], 'still': ['bwrap', 'f3d']}
 TEXT_TYPES = ('application/json', 'application/xml', 'application/x-yaml', 'application/toml', 'inode/x-empty')
@@ -294,8 +298,28 @@ def model(path, kind):
     return ['qpic'], fusion_preview(path, png) if kind == 'fusion' else to_still(path, png)
 
 
+def jupyter_url(path):
+    """The notebook's JupyterLab address, token included, from a running server whose root holds it; else None."""
+    data = os.environ.get('JUPYTER_DATA_DIR') or Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share') / 'jupyter'
+    for info in Path(os.environ.get('JUPYTER_RUNTIME_DIR') or Path(data) / 'runtime').glob('jpserver-*.json'):
+        # A server that crashed leaves its file behind, so its process must still be alive.
+        try:
+            server = json.loads(info.read_text())
+            os.kill(server['pid'], 0)
+        except (OSError, ValueError, KeyError):
+            continue
+        root = Path(server['root_dir']).resolve()
+        if path.is_relative_to(root):
+            token = f"?token={server['token']}" if server.get('token') else ''
+            return f"{server['url']}lab/tree/{urllib.parse.quote(path.relative_to(root).as_posix())}{token}"
+    return None
+
+
 def target_of(path):
     kind = kind_of(path)
+    if kind == 'notebook':
+        url = jupyter_url(path)
+        return (reader(kind), url) if url else (reader('text'), path)
     if kind in ('word', 'deck'):
         return reader(kind), office(path, kind)
     if kind in ('mesh', 'cad', 'fusion', 'still'):
@@ -305,10 +329,13 @@ def target_of(path):
 
 def read():
     path = Path(os.environ['DOCVIEW_FILE'])
+    herdr_env = {k: v for k, v in os.environ.items() if k.startswith('HERDR_')}
     for k in [k for k in os.environ if k.startswith(('HERDR_', 'DOCVIEW'))]:
         del os.environ[k]
     try:
         cmd, target = target_of(path)
+        if cmd[0] in HERDR_AWARE:
+            os.environ.update(herdr_env)
         os.execvp(cmd[0], cmd + [str(target)])
     except Exception as e:
         print(f'Could not open {path.name}: {e}', file=sys.stderr)
@@ -333,7 +360,8 @@ def main():
             r, target = (window, path) if window else target_of(path)
         except Exception as e:
             sys.exit(f'Could not open {path.name}: {e}')
-        print(r[0], target)
+        # The JupyterLab token stays off the screen and out of scrollback.
+        print(r[0], re.sub(r'token=[^&]+', 'token=<hidden>', str(target)))
     else:
         sys.exit(__doc__)
 
