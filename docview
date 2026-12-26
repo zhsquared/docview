@@ -2,16 +2,16 @@
 """Open any file in the reader picked for its type: in a Herdr pane beside Yazi, or in this terminal outside Herdr.
 
 docview study [FOLDER]  new Herdr tab with a narrow Yazi browser in FOLDER
-docview open FILE...    called by any Yazi on the laptop: open each file in its reader; focus stays in Yazi
+docview open FILE...    called by Yazi: open each file in its reader; focus stays in Yazi
 docview convert FILE    print the reader or desktop app and the file it would open, converting first if needed
 """
-import fcntl, hashlib, json, os, re, shlex, shutil, subprocess as sp, sys, time
+import fcntl, hashlib, json, os, re, shlex, shutil, subprocess as sp, sys, time, tomllib
 from pathlib import Path
 
 # The link path, not the resolved one, so panes keep working when the repo behind it moves.
 SELF = Path(os.path.abspath(sys.argv[0]))
-YAZI_CONFIG = Path(os.environ.get('DOCVIEW_YAZI_CONFIG')
-                   or Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'docview' / 'yazi')
+HERE = Path(__file__).resolve().parent
+YAZI_CONFIG = Path(os.environ.get('DOCVIEW_YAZI_CONFIG') or HERE / 'yazi')
 HERDR = os.environ.get('HERDR_BIN_PATH') or 'herdr'
 BROWSER_SHARE = 0.2
 # Cells are about twice as tall as wide: a pane splits side by side only when it is wider than it is tall on screen.
@@ -31,9 +31,12 @@ READERS = {'pdf': [['farleaf']], 'markdown': [['ada'], ['nvim']], 'image': [['qp
 # Tools a kind needs besides its reader; without them the system opener takes the file.
 NEEDS = {'cad': ['bwrap', 'freecadcmd', 'f3d', 'qpic'], 'fusion': ['bwrap', 'freecadcmd', 'qpic'], 'still': ['bwrap', 'f3d']}
 TEXT_TYPES = ('application/json', 'application/xml', 'application/x-yaml', 'application/toml', 'inode/x-empty')
-CONFIG = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'docview'
+CONFIG = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'docview' / 'config.toml'
+SETTINGS = tomllib.loads(CONFIG.read_text()) if CONFIG.exists() else {}
 RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR') or '/tmp') / 'docview'
-F3D2STEP = Path(os.environ.get('DOCVIEW_F3D2STEP') or Path.home() / '.local/opt/f3d2step-1174ea4/f3d2step.py')
+# f3d2step is a single script with no install of its own, so its path comes from the config file.
+F3D2STEP = os.environ.get('DOCVIEW_F3D2STEP') or SETTINGS.get('f3d2step')
+F3D2STEP = Path(F3D2STEP).expanduser().resolve() if F3D2STEP else None
 # meshtui holds about 340 bytes a triangle while drawing (9.7 GB for 28.8 million), so bigger meshes stay out of the pane.
 MESH_LIMIT = 5_000_000
 # Bytes a triangle, for formats whose header gives no count: ASCII STL, OBJ, Draco and the rest.
@@ -51,7 +54,7 @@ def kind_of(path):
         return k
     mime = sp.run(['file', '-b', '--mime-type', '--', str(path)], capture_output=True, text=True).stdout.strip()
     is_text = mime.startswith('text/') or mime in TEXT_TYPES
-    # Most .obj files here are compiler output, not Wavefront meshes; only a text .obj is a mesh.
+    # Many .obj files are compiler output, not Wavefront meshes; only a text .obj is a mesh.
     if path.suffix.lower() == '.obj':
         return 'mesh' if is_text else None
     return 'text' if is_text else None
@@ -198,7 +201,7 @@ def sandboxed(cmd, src, out_dir, ro=(), setenv=(), timeout=600):
     for k, v in setenv:
         args += ['--setenv', k, str(v)]
     args += ['--unshare-all', '--die-with-parent', '--new-session', *map(str, cmd)]
-    # A memory cap of its own, so a huge model stops this converter instead of crowding the laptop.
+    # A memory cap of its own, so a huge model stops this converter instead of crowding the machine.
     sp.run(['systemd-run', '--user', '--scope', '--quiet', '-p', 'MemoryMax=8G', *args],
            stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=timeout, check=True)
 
@@ -209,10 +212,10 @@ def fresh(out, src):
 
 def to_mesh(src, out):
     """CAD (STEP, IGES, BREP, FreeCAD, 3MF) to an STL through FreeCAD's own readers."""
-    script = (CONFIG / 'freecad_mesh.py').resolve()
+    script, freecad = HERE / 'freecad_mesh.py', Path(shutil.which('freecadcmd')).resolve()
     part = out.with_suffix('.part.stl')
     part.unlink(missing_ok=True)
-    sandboxed(['/usr/bin/freecadcmd', script], src, out.parent, ro=[script],
+    sandboxed([freecad, script], src, out.parent, ro=[script, freecad.parents[1]],
               setenv=[('DOCVIEW_SRC', src), ('DOCVIEW_OUT', part)])
     part.replace(out)
     return out
@@ -220,10 +223,11 @@ def to_mesh(src, out):
 
 def to_step(src, out):
     """Fusion to STEP with f3d2step, which reads only the bodies Fusion stores as .smbh."""
+    if not F3D2STEP:
+        raise RuntimeError(f'no f3d2step path in {CONFIG}')
     part = out.with_suffix('.part.step')
     part.unlink(missing_ok=True)
-    sandboxed(['/usr/bin/python3', '-I', F3D2STEP.resolve(), src, part], src, out.parent, ro=[F3D2STEP.resolve().parent],
-              timeout=120)
+    sandboxed([sys.executable, '-I', F3D2STEP, src, part], src, out.parent, ro=[F3D2STEP.parent], timeout=120)
     part.replace(out)
     return out
 
