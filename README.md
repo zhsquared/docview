@@ -87,3 +87,7 @@ f3d2step = "~/path/to/f3d2step.py"
 - Word and PowerPoint open read-only, with macros never run and links not updated.
 - CAD converters (FreeCAD, f3d2step, f3d) run in Bubblewrap with no network, an empty home, the source read-only and only their output folder writable, inside a systemd scope capped at 8 GiB.
 - Converted files go to `$XDG_RUNTIME_DIR/docview/`, cleared at logout, and are reused while newer than the source.
+
+## License
+
+MIT; see [LICENSE](LICENSE).
