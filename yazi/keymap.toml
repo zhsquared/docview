@@ -1,0 +1,4 @@
+[[mgr.prepend_keymap]]
+on = "<Enter>"
+run = "plugin docview"
+desc = "Enter the folder, or open the files beside the browser"
