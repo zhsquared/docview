@@ -26,12 +26,16 @@ KIND.update(dict.fromkeys('stl ply glb drc'.split(), 'mesh'))
 KIND.update(dict.fromkeys('step stp iges igs brep brp fcstd 3mf'.split(), 'cad'))
 KIND.update({'f3d': 'fusion', 'amf': 'still', 'dxf': 'still', 'ipynb': 'notebook'})
 KIND.update(dict.fromkeys('html htm xhtml'.split(), 'web'))
+KIND.update(dict.fromkeys('mp4 m4v mov mkv webm avi wmv flv mpg mpeg ogv 3gp'.split(), 'video'))
 READERS = {'pdf': [['farleaf']], 'markdown': [['ada'], ['nvim']], 'image': [['qpic']], 'svg': [['shw']],
            'table': [['datui']], 'text': [['nvim']], 'word': [['farleaf']], 'deck': [['farleaf']],
            'mesh': [['meshtui']], 'cad': [['meshtui']], 'fusion': [['meshtui']], 'still': [['qpic']],
            'web': [['nyala']], 'notebook': [['nyala']]}
 # Nyala chooses a way of drawing that suits Herdr only when it sees HERDR_ENV and HERDR_PANE_ID, so it keeps them.
 HERDR_AWARE = {'nyala'}
+# Kitty graphics show video at about one frame a second in a Herdr pane, so video plays in a window.
+# The window stays open on the last frame, so the video can be sought back instead of reopened.
+WINDOWS = {'video': ['mpv', '--player-operation-mode=pseudo-gui', '--hwdec=auto-safe', '--keep-open=yes']}
 # Tools a kind needs besides its reader; without them the system opener takes the file.
 NEEDS = {'cad': ['bwrap', 'freecadcmd', 'f3d', 'qpic'], 'fusion': ['bwrap', 'freecadcmd', 'qpic'], 'still': ['bwrap', 'f3d']}
 TEXT_TYPES = ('application/json', 'application/xml', 'application/x-yaml', 'application/toml', 'inode/x-empty')
@@ -85,7 +89,9 @@ def browse():
 
 
 def window_app(path, kind):
-    """A desktop app for what no pane reader takes: f3d for meshes too big for meshtui, else the system's default app."""
+    """A desktop app for what no pane reader takes: mpv for video, f3d for meshes too big for meshtui, else the system's default app."""
+    if kind in WINDOWS and shutil.which(WINDOWS[kind][0]):
+        return WINDOWS[kind]
     if not reader(kind):
         return ['xdg-open']
     if kind == 'mesh' and shutil.which('f3d') and triangles(path) > MESH_LIMIT:

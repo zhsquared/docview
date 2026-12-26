@@ -28,6 +28,7 @@ Open any file from [Yazi](https://github.com/sxyazi/yazi) in the reader picked f
 | AMF, DXF | f3d's picture in qpic |
 | HTML | [Nyala](https://github.com/wimpysworld/nyala), a Chromium browser drawn in the terminal |
 | Jupyter notebooks | Nyala, on the notebook's page in a running JupyterLab whose root holds it, to edit and run it; else Neovim |
+| MP4, MOV, MKV, WebM, AVI and other video | [mpv](https://mpv.io) in its own window, with hardware decoding: terminal graphics are too slow for video in a Herdr pane |
 | Other text | Neovim |
 
 To add a reader: put the extension in `KIND` and the command in `READERS` at the top of `docview`, then check it with `docview convert FILE`.
@@ -42,7 +43,7 @@ docview convert FILE    print the reader or desktop app and the file it would op
 
 ## Install
 
-Needs Python 3.11 or later and Yazi; Herdr for panes; and the readers you want. Word and PowerPoint need LibreOffice. CAD files need FreeCAD, Bubblewrap and systemd. Fusion files need f3d2step. Pictures of models need f3d. HTML and notebooks need Nyala and a Chromium-based browser for it to drive; notebooks also need a running JupyterLab.
+Needs Python 3.11 or later and Yazi; Herdr for panes; and the readers you want. Word and PowerPoint need LibreOffice. CAD files need FreeCAD, Bubblewrap and systemd. Fusion files need f3d2step. Pictures of models need f3d. HTML and notebooks need Nyala and a Chromium-based browser for it to drive; notebooks also need a running JupyterLab. Video needs mpv.
 
 ```sh
 git clone https://github.com/zhsquared/docview.git
