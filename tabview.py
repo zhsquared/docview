@@ -112,13 +112,16 @@ class Source:
         status = 'Firefox live' if view else 'Firefox offline: open state unknown'
         return list(inventory(view, self.choices)), '   '.join(filter(None, (status, self.notice)))
 
-    def activate(self, row):
+    def activate(self, row, *, still_here=None):
         try:
             self.api.Link('', row.url)
         except ValueError:
             return 'View only: select this tab in Firefox.'
         try:
             view = self.api.read_listing(self.ask)
+        except self.errors:
+            return 'Firefox unavailable'
+        try:
             normal = {w.id for w in view.windows if w.incognito is False}
             if not normal or len(normal) != len(view.windows) or any(t.window_id not in normal for t in view.tabs):
                 return 'Need normal Firefox windows only.'
@@ -129,10 +132,15 @@ class Source:
                     return 'Changed or ambiguous: select the copy in Firefox.'
             else:
                 if any(t.url == row.url for t in view.tabs):
-                    return 'Already open. Refresh and select the live copy.'
+                    if still_here is None:
+                        return 'Already open. Refresh and select the live copy.'
+                    if not old:
+                        return 'Multiple matches. Use Firefox.'
                 choice = row.saved[0]
                 with self.scan.current(self.root, choice) as (_, before):
                     self.scan.confirm(self.root, choice, before)
+                if still_here is not None and not still_here():
+                    return 'Folder changed'
         except self.errors:
             return 'Source changed or unavailable. Press F5.'
         try:

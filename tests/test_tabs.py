@@ -8,6 +8,7 @@ from types import SimpleNamespace as Record
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import foldertabs
 import tabview
 
 URL = 'https://example.org/read?edition=1#part'
@@ -78,6 +79,56 @@ class Organizer(unittest.TestCase):
         self.assertEqual(self.source.refresh()[0], rows)
         self.source.marker.touch()
         self.assertEqual(self.source.refresh()[0], [])
+
+    def test_folder_tree(self):
+        folder = self.root / 'Inbox'
+        (folder / 'tabs.md').write_text(f'''- [One](<{URL}>)
+## Reading
+```md
+## Example
+- [Not a link](https://example.org/ignored)
+```
+### References
+- [Two](https://example.org/2)
+## Empty
+## Reading
+- [Three](https://example.org/3)
+''')
+        with patch.object(self.source.scan, 'discover') as discover, patch.object(self.source, 'ask') as ask:
+            nodes = foldertabs.load(self.source, folder)
+            self.assertEqual([n.label for n in nodes], ['One', 'Reading', 'References', 'Two', 'Reading', 'Three'])
+            self.assertEqual([n.depth for n in nodes], [0, 0, 1, 2, 0, 1])
+            self.assertEqual(nodes[0].key, URL)
+            self.assertEqual(list(foldertabs.visible(nodes, {nodes[1].key})), nodes[:2] + nodes[4:])
+            self.assertFalse(foldertabs.load(self.source, self.root))
+            ask.assert_not_called()
+            discover.assert_not_called()
+
+    def test_skip_before_descent_and_refuse_conflicts(self):
+        with patch.object(self.source.scan, 'opened') as opened:
+            for path in ('Skip', 'SKIP/Child', '.Hidden', 'Code.repo', '../outside'):
+                self.assertFalse(foldertabs.load(self.source, self.root / path))
+            self.assertFalse(foldertabs.load(self.source, self.root.parent))
+            opened.assert_not_called()
+        with self.assertRaises(OSError):
+            foldertabs.load(self.source, self.root / 'Alias')
+        (self.root / 'Inbox/tabs.sync-conflict-x.md').touch()
+        with self.assertRaises(ValueError):
+            foldertabs.load(self.source, self.root / 'Inbox')
+
+    def test_folder_click_rechecks_current_directory_and_file(self):
+        node, = foldertabs.load(self.source, self.root / 'Inbox')
+        row = tabview.Row(node.key, None, (node.choice,))
+        view = listing(tab(1))
+        view.windows.pop()
+        with patch.object(self.source.api, 'read_listing', return_value=view), patch.object(self.source, 'ask') as ask:
+            self.assertIn('changed', self.source.activate(row, still_here=lambda: False))
+            view.tabs = [tab(1), tab(2)]
+            self.assertIn('Multiple', self.source.activate(row, still_here=lambda: True))
+            view.tabs = [tab(1)]
+            (self.root / 'Inbox/tabs.md').unlink()
+            self.assertIn('changed', self.source.activate(row, still_here=lambda: True))
+            ask.assert_not_called()
 
     def test_refuse_stale_or_ambiguous_actions(self):
         row, = self.source.refresh()[0]

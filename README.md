@@ -91,9 +91,30 @@ f3d2step = "~/path/to/f3d2step.py"
 
 ## Firefox tabs (optional, Linux)
 
-Press F6 in the study browser or run `docview tabs`. Type to filter by title, address, status or folder. Up/Down, PageUp/PageDown, click or scroll to select. Left/Right scroll the details. Enter or double-click selects the exact Firefox tab or reopens a saved link. Esc clears the search, then closes the window. F5 rereads both sources.
+### Folder tabs
+
+With `[tabs]` configured, `docview FOLDER` splits the study sidebar in half: Yazi above, Tabs below. Enter a directory to see just its `tabs.md`. Hovering over another folder does not switch the list. A folder without saved links leaves the pane empty. Opening a document keeps both halves on the right.
+
+Use Markdown headings for collapsible groups. Links without headings work too:
+
+```md
+## Reading
+- [Course notes](https://example.org/notes)
+### Lab
+- [Motor data](https://example.org/motors#specs)
+```
+
+Click once or press Enter to toggle a heading or open a link in Firefox. An unambiguous open copy is selected instead. Use arrows, PageUp/PageDown or the wheel to navigate. Left folds or moves to the parent, Right expands. Esc returns to Yazi. F5 reloads the folder. Enter on the `tabs.md` file in Yazi still opens the Markdown reader.
+
+The bundled study configuration reports directory and tab changes in memory. The pane watches only that directory for edits and replacement files. It contacts Firefox only on activation and exits with Yazi. It uses Linux `/proc`, memfd, pidfd and inotify. Ordinary Yazi is unchanged.
+
+### All tabs
+
+Press F6 in either half of the study sidebar or run `docview tabs`. Type to filter by title, address, status or folder. Up/Down, PageUp/PageDown, click or scroll to select. Left/Right scroll the details. Enter or double-click selects the exact Firefox tab or reopens a saved link. Esc clears the search, then closes the window. F5 rereads both sources.
 
 Open means a Firefox copy, Saved a project link, Both an exact match. Copies have separate window and tab IDs; `*` marks the selected tab in its window. Private and unknown windows are omitted. If Firefox disconnects, saved links remain searchable but open state is unknown. The view does not close tabs or edit files. Only HTTP(S) links are actionable. For ambiguous copies, use Firefox directly. Selecting a tab does not guarantee the desktop raises Firefox.
+
+### Setup
 
 Use a trusted Tab Organizer checkout with `tabctl.project_picker` and `tabctl.project_scan`, its Firefox extension and the default native host. The released host alone does not supply the picker modules. Put the same paths and exclusions as the organizer in `~/.config/docview/config.toml`:
 
@@ -105,7 +126,7 @@ inbox = "Inbox"
 exclude = ["Private", "Archive/Restricted"]
 ```
 
-The window checks tmux visibility every two seconds and reads Firefox only while active and attached. Saved links are scanned on entry, on F5 or when a successful picker save replaces the empty `$XDG_RUNTIME_DIR/tabctl-saved` marker. Use F5 for outside edits or older pickers. No background service or persistent index. `DOCVIEW_TABCTL=/path/to/tab-organizer python3 -B tests/test_tabs.py` runs the inventory and offline integration checks.
+Only the all-tabs window checks tmux visibility every two seconds and reads Firefox while active and attached. It scans saved links on entry, on F5 or when a successful picker save replaces the empty `$XDG_RUNTIME_DIR/tabctl-saved` marker. Use F5 for outside edits or older pickers. No background service or persistent index. `DOCVIEW_TABCTL=/path/to/tab-organizer python3 -B -m unittest discover -s tests -v` runs the inventory, folder and tmux integration checks. Use a temporary directory without dot-hidden ancestors for the organizer tests.
 
 ## Safety
 

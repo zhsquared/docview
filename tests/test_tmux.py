@@ -1,12 +1,12 @@
 """Exercise the real tmux layout without connecting to an existing server."""
 import os
-from pathlib import Path
+import select
 import shutil
 import subprocess as sp
 import tempfile
 import time
 import unittest
-
+from pathlib import Path
 
 DOCVIEW = Path(__file__).resolve().parents[1] / 'docview'
 
@@ -18,9 +18,9 @@ class WindowTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.home = Path(scratch.name)
         self.socket = self.home / 'socket'
-        self.env = dict(HOME=str(self.home), PATH=f'{DOCVIEW.parent}:{os.environ["PATH"]}',
-                        TERM='xterm-256color', SHELL='/bin/sh', LANG='C.UTF-8',
-                        XDG_RUNTIME_DIR=str(self.home), TMPDIR=str(self.home))
+        self.env = {'HOME': str(self.home), 'PATH': f'{DOCVIEW.parent}:{os.environ["PATH"]}',
+                    'TERM': 'xterm-256color', 'SHELL': '/bin/sh', 'LANG': 'C.UTF-8',
+                    'XDG_RUNTIME_DIR': str(self.home), 'TMPDIR': str(self.home)}
         self.tmux('new-session', '-d', '-x', '150', '-y', '40', '-s', 'test', '-n', 'keep', 'sleep', '60')
         self.addCleanup(self.tmux, 'kill-server', check=False)
         self.env.update(TMUX=f'{self.socket},0,0', TMUX_PANE=self.tmux('display', '-p', '#{pane_id}'))
@@ -35,6 +35,92 @@ class WindowTest(unittest.TestCase):
     def rows(self):
         output = self.tmux('list-panes', '-F', '#{pane_id} #{pane_width} #{pane_active} #{@docview_owner}')
         return [line.split() for line in output.splitlines()]
+
+    def wait_for(self, check):
+        for _ in range(100):
+            if check():
+                return
+            time.sleep(0.04)
+        self.fail(self.tmux('list-panes') + '\n' + '\n'.join(
+            self.tmux('capture-pane', '-p', '-t', pane[0]) for pane in self.rows()))
+
+    @unittest.skipUnless(os.getenv('DOCVIEW_TABCTL'), 'needs a project picker checkout')
+    def test_folder_tabs(self):
+        config = self.home / '.config/docview/config.toml'
+        config.parent.mkdir(parents=True)
+        root = self.home / 'Notes'
+        course = root / 'Robotics #1;'
+        lab = course / 'Lab'
+        lab.mkdir(parents=True)
+        config.write_text(f'''[tabs]
+checkout = "{os.environ['DOCVIEW_TABCTL']}"
+root = "{root}"
+inbox = "Inbox"
+exclude = ["Private"]
+''')
+        (course / 'tabs.md').write_text('## Reading\n- [Kinematics](<https://example.org/one>)\n')
+        (course / 'notes.txt').write_text('course notes')
+        self.invoke('study', course)
+        self.wait_for(lambda: len(self.rows()) == 2)
+        files, tabs = [r[0] for r in self.rows()]
+
+        def content():
+            return self.tmux('capture-pane', '-p', '-t', tabs)
+
+        def send(pane, *keys):
+            self.tmux('send-keys', '-t', pane, *keys)
+
+        self.wait_for(lambda: 'Kinematics' in content())
+        self.assertIn('Reading', content())
+        self.assertEqual(self.rows()[0][2], '1')
+        self.tmux('select-pane', '-t', tabs)
+        send(tabs, 'F6')
+        self.wait_for(lambda: 'Kinematics' in self.tmux('capture-pane', '-p') and
+                      'Firefox offline' in self.tmux('capture-pane', '-p'))
+        self.tmux('send-keys', 'Escape')
+        self.wait_for(lambda: self.tmux('display', '-p', '#{pane_id}') == tabs)
+        send(tabs, 'Escape')
+        self.wait_for(lambda: self.rows()[0][2] == '1')
+        send(tabs, 'Enter')
+        self.wait_for(lambda: 'Kinematics' not in content())
+        send(tabs, 'Right')
+        self.wait_for(lambda: 'Kinematics' in content())
+        send(files, 'Home', 'Right')
+        self.wait_for(lambda: content() == 'Tabs')
+        (lab / 'tabs.md').write_text('- [Motors](https://example.org/two)\n')
+        self.wait_for(lambda: 'Motors' in content())
+        self.assertNotIn('Kinematics', content())
+        updated = lab / 'updated.md'
+        updated.write_text('## Drives\n- [Wheels](https://example.org/three)\n')
+        updated.replace(lab / 'tabs.md')
+        self.wait_for(lambda: 'Wheels' in content() and 'Motors' not in content())
+        (lab / 'tabs.md').unlink()
+        self.wait_for(lambda: content() == 'Tabs')
+        send(files, 'Left')
+        self.wait_for(lambda: 'Kinematics' in content())
+        send(files, 'Home', 'Down', 'Enter')
+        self.wait_for(lambda: len(self.rows()) == 3 and self.rows()[0][-1] == files)
+        doc, upper, lower = self.rows()
+        self.assertEqual((upper[0], lower[0]), (files, tabs))
+        self.assertEqual((upper[1], lower[1]), ('29', '29'))
+        self.assertEqual(self.tmux('display', '-p', '-t', doc[0], '#{pane_height}'), '40')
+        self.wait_for(lambda: 'Kinematics' in content())
+        send(files, 'Enter')
+        self.wait_for(lambda: len(self.rows()) == 4 and self.rows()[1][-1] == files)
+        self.assertEqual(self.rows()[2:], [upper, lower])
+        self.tmux('kill-pane', '-t', self.rows()[1][0])
+        self.tmux('kill-pane', '-t', doc[0])
+        self.wait_for(lambda: self.rows()[1][1] == '150')
+        send(files, 'Home', 'Right')
+        self.wait_for(lambda: content() == 'Tabs')
+        # Detached Yazi can take several seconds to complete terminal shutdown.
+        owner = os.pidfd_open(int(self.tmux('display', '-p', '-t', files, '#{pane_pid}')))
+        try:
+            send(files, 'q')
+            self.assertTrue(select.select([owner], [], [], 12)[0], 'Yazi did not quit')
+        finally:
+            os.close(owner)
+        self.wait_for(lambda: self.tmux('display', '-p', '#{window_name}') == 'keep')
 
     def test_study(self):
         folder = self.home / 'Study #1;'
