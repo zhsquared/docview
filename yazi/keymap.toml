@@ -2,3 +2,8 @@
 on = "<Enter>"
 run = "plugin docview"
 desc = "Enter the folder, or open the files beside the browser"
+
+[[mgr.prepend_keymap]]
+on = "<F6>"
+run = 'shell "docview tabs"'
+desc = "Browse open and saved tabs in tmux"
