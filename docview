@@ -3,6 +3,8 @@
 
 docview [FOLDER]        start a tmux session, or open a window in the current session
 docview study [FOLDER]  same, with an explicit subcommand
+docview tabs            browse Firefox tabs and saved project links in tmux
+docview tabs --check    check integration settings without listing tabs
 docview open FILE...    called by Yazi: open each file in its reader; focus stays in Yazi
 docview convert FILE    print the reader or desktop app and the file it would open, converting first if needed
 """
@@ -95,6 +97,30 @@ def study(folder='.'):
     # tmux expands formats in -c and parses a trailing semicolon as a command separator.
     cwd = str(folder).replace('#', '##') + '/.'
     os.execvp('tmux', ['tmux', *launch, '-n', name, '-c', cwd, str(SELF), 'browse'])
+
+
+def tabs(mode):
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(HERE))
+    import tabview
+    source = tabview.connect(SETTINGS.get('tabs', {}))
+    if mode == '--check':
+        print('Tab Organizer configuration ready. No folders or tabs listed.')
+    elif mode == '--pane' and in_tmux():
+        tabview.run(source)
+    else:
+        if not shutil.which('tmux'):
+            sys.exit('Docview tabs needs tmux on PATH.')
+        if in_tmux():
+            panes = tmux('list-panes', '-s', '-F', '#{window_id} #{pane_id} #{@docview_tabs} #{pane_dead}')
+            for line in panes.splitlines():
+                window, pane, *flags = line.split()
+                if flags == ['1', '0']:
+                    tmux('select-window', '-t', window)
+                    tmux('select-pane', '-t', pane)
+                    return
+        launch = ['new-window'] if in_tmux() else ['-L', 'docview', 'new-session']
+        os.execvp('tmux', ['tmux', *launch, '-n', 'Tabs', str(SELF), 'tabs', '--pane'])
 
 
 def browse():
@@ -419,6 +445,8 @@ def main():
         study()
     elif cmd == 'study' and len(args) <= 1:
         study(*args)
+    elif cmd == 'tabs' and args in ([], ['--check'], ['--pane']):
+        tabs(args[0] if args else '')
     elif cmd == 'browse':
         browse()
     elif cmd == 'open' and args:
