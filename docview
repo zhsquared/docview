@@ -108,6 +108,9 @@ def tabs(mode):
         print('Tab Organizer configuration ready. No folders or tabs listed.')
     elif mode == '--pane' and in_tmux():
         tabview.run(source)
+    elif mode == '--folder' and in_tmux():
+        import foldertabs
+        foldertabs.run(source, SELF)
     else:
         if not shutil.which('tmux'):
             sys.exit('Docview tabs needs tmux on PATH.')
@@ -127,6 +130,14 @@ def browse():
     os.environ['DOCVIEW'] = '1'
     os.environ['PATH'] = str(SELF.parent) + os.pathsep + os.environ['PATH']
     os.environ['YAZI_CONFIG_HOME'] = str(YAZI_CONFIG)
+    if in_tmux() and 'tabs' in SETTINGS and YAZI_CONFIG == HERE / 'yazi' and hasattr(os, 'memfd_create'):
+        # Keep each browser's active path in anonymous memory, scoped to that Yazi process.
+        fd = os.memfd_create('docview-cwd')
+        os.set_inheritable(fd, True)
+        os.environ['DOCVIEW_CWD_FD'] = str(fd)
+        browser = os.environ['TMUX_PANE']
+        sp.run(['tmux', 'split-window', '-dv', '-l', '50%', '-t', browser, '-c', '#{pane_current_path}',
+                '-e', f'DOCVIEW_YAZI={browser}:{os.getpid()}:{fd}', str(SELF), 'tabs', '--folder'], check=False)
     os.execvp('yazi', ['yazi'])
 
 
@@ -167,6 +178,9 @@ def split_tmux(path, kind):
     if not panes and os.environ.get('DOCVIEW'):
         target = browser
         split = ['-h', '-b', '-l', f'{round(100 * (1 - BROWSER_SHARE))}%']
+        # Split the full height, not just the file tree above the folder tabs.
+        if os.environ.get('DOCVIEW_CWD_FD'):
+            split.append('-f')
     else:
         target = max(panes, key=lambda p: panes[p][0] * panes[p][1], default=browser)
         width, height = panes.get(target, size)
@@ -445,7 +459,7 @@ def main():
         study()
     elif cmd == 'study' and len(args) <= 1:
         study(*args)
-    elif cmd == 'tabs' and args in ([], ['--check'], ['--pane']):
+    elif cmd == 'tabs' and args in ([], ['--check'], ['--pane'], ['--folder']):
         tabs(args[0] if args else '')
     elif cmd == 'browse':
         browse()
