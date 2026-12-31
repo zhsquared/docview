@@ -1,27 +1,27 @@
 # docview
 
-Open any file from [Yazi](https://github.com/sxyazi/yazi) in the reader picked for its type. Inside a Herdr pane the reader opens in a new pane beside Yazi; outside Herdr it takes Yazi's terminal until you quit it.
+Run `docview` in a terminal to browse the current folder in [Yazi](https://github.com/sxyazi/yazi). Press Enter to open a document in a tmux pane. Use `docview ~/Documents` to start in another folder.
 
 ## How it works
 
 - Enter on a file in Yazi runs `docview open FILE`. Enter on a folder goes into it.
 - `docview` picks the reader by the file's extension, then by its MIME type for text.
-- **In Herdr:** the first reader takes half of Yazi's pane (beside it when the pane is wide, else below), and later files split those readers. Other panes in the tab are never split: `docview` remembers which panes it opened for each Yazi. Focus stays in Yazi, so several files open in a row.
-- **Outside Herdr:** the reader runs in Yazi's terminal; quitting it returns to Yazi.
+- **In a study window:** `docview` starts a new session on the `docview` tmux socket. Inside tmux it creates a window in the current session instead. The first reader takes the left 80% of the window. Focus stays in the file browser on the right. Each additional file splits the largest reader belonging to that browser. Click a pane to use it with tmux mouse mode on.
+- **In ordinary Yazi inside tmux or Herdr:** the first reader takes half the browser pane, beside it when wide and below it when tall. Further files split its readers, not unrelated panes.
+- **In ordinary Yazi without a multiplexer:** the reader runs in Yazi's terminal; quitting it returns to Yazi.
 - **No reader, or the reader isn't installed:** the system's default app (`xdg-open`). Meshes over 5 million triangles open in [f3d](https://github.com/f3d-app/f3d)'s window.
-- `docview study FOLDER` opens a Herdr tab with Yazi in one narrow column on the right and each document to its left.
 
 ## Readers
 
 | File | Reader |
 |---|---|
-| PDF | Farleaf |
+| PDF | Yazi and Poppler in tmux, Farleaf elsewhere |
 | Markdown | Ada, else Neovim |
-| PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF | qpic |
+| PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF | shw in tmux when available, otherwise qpic |
 | SVG | shw |
 | CSV, TSV, XLSX, XLS | datui |
-| Word, ODT, RTF | LibreOffice converts it to a PDF with comments in the margin, then Farleaf |
-| PowerPoint, ODP | LibreOffice converts it to notes pages (each slide above its notes), then Farleaf |
+| Word, ODT, RTF | LibreOffice converts it to a PDF with comments in the margin, then the PDF reader |
+| PowerPoint, ODP | LibreOffice converts it to notes pages (each slide above its notes), then the PDF reader |
 | STL, PLY, GLB, Draco, a text OBJ | [meshtui](https://github.com/madsendennis/meshtui) |
 | STEP, IGES, BREP, FreeCAD, 3MF | FreeCAD meshes it, then meshtui; f3d's picture in qpic if that fails |
 | Fusion (`.f3d`) | [f3d2step](https://github.com/J-W-Smith/f3d2step)'s STEP, FreeCAD's mesh, then meshtui; Fusion's own preview picture if that fails |
@@ -36,14 +36,17 @@ To add a reader: put the extension in `KIND` and the command in `READERS` at the
 ## Commands
 
 ```text
-docview study [FOLDER]  new Herdr tab with a narrow Yazi browser in FOLDER
+docview [FOLDER]        new tmux session, or a new window inside tmux
+docview study [FOLDER]  same, with an explicit subcommand
 docview open FILE...    called by Yazi: open each file in its reader
 docview convert FILE    print the reader or desktop app and the file it would open, converting first if needed
 ```
 
 ## Install
 
-Needs Python 3.11 or later and Yazi; Herdr for panes; and the readers you want. Word and PowerPoint need LibreOffice. CAD files need FreeCAD, Bubblewrap and systemd. Fusion files need f3d2step. Pictures of models need f3d. HTML and notebooks need Nyala and a Chromium-based browser for it to drive; notebooks also need a running JupyterLab. Video needs mpv.
+Needs Python 3.11 or later, Yazi, tmux for study windows, and the readers you want. Word and PowerPoint need LibreOffice. CAD files need FreeCAD, Bubblewrap and systemd. Fusion files need f3d2step. Pictures of models need f3d. HTML and notebooks need Nyala and a Chromium-based browser for it to drive; notebooks also need a running JupyterLab. Video needs mpv.
+
+For PDFs in tmux, use a Kitty graphics terminal such as Ghostty with `set -g allow-passthrough on` and `set -g mouse on` in your tmux config. Install Poppler's `pdftoppm`. Farleaf does not support tmux. The bundled Yazi layout displays one page at a time: PageDown or Down for next, PageUp or Up for previous, and `q` to close. It does not provide Farleaf's text search or outline.
 
 ```sh
 git clone https://github.com/zhsquared/docview.git
@@ -66,7 +69,7 @@ prepend_rules = [
 ]
 ```
 
-And in `~/.config/yazi/keymap.toml`, so Enter steps aside for a reader outside Herdr:
+And in `~/.config/yazi/keymap.toml`, so Enter steps aside for an inline reader:
 
 ```toml
 [[mgr.prepend_keymap]]
@@ -90,6 +93,10 @@ f3d2step = "~/path/to/f3d2step.py"
 - Word and PowerPoint open read-only, with macros never run and links not updated.
 - CAD converters (FreeCAD, f3d2step, f3d) run in Bubblewrap with no network, an empty home, the source read-only and only their output folder writable, inside a systemd scope capped at 8 GiB.
 - Converted files go to `$XDG_RUNTIME_DIR/docview/`, cleared at logout, and are reused while newer than the source.
+
+## Check the layout
+
+`python3 -B tests/test_tmux.py` uses a disposable tmux server with Yazi and Neovim. It tests pane ownership and file opening, not graphics. In Ghostty, run `docview`, open a PDF, turn a page, then open a Markdown file beside it. Check that the PDF stays visible and that the browser keeps its width.
 
 ## License
 

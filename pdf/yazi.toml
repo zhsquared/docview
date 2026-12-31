@@ -1,0 +1,12 @@
+[mgr]
+# A zero-width file column leaves the preview blank in Yazi 26.9.1.
+ratio = [0, 1, 39]
+show_hidden = true
+
+[preview]
+max_width = 1800
+max_height = 2400
+image_quality = 90
+
+[plugin]
+preloaders = []
