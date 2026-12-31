@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
-"""Open any file in the reader picked for its type: in a Herdr pane beside Yazi, or in this terminal outside Herdr.
+"""Browse files in tmux and open them in the reader picked for their type.
 
-docview study [FOLDER]  new Herdr tab with a narrow Yazi browser in FOLDER
+docview [FOLDER]        start a tmux session, or open a window in the current session
+docview study [FOLDER]  same, with an explicit subcommand
 docview open FILE...    called by Yazi: open each file in its reader; focus stays in Yazi
 docview convert FILE    print the reader or desktop app and the file it would open, converting first if needed
 """
@@ -69,21 +70,36 @@ def kind_of(path):
 
 
 def reader(kind):
+    # Farleaf requires a direct Kitty graphics connection. Yazi handles tmux passthrough.
+    if in_tmux() and kind in ('pdf', 'word', 'deck'):
+        return ['yazi'] if shutil.which('yazi') and shutil.which('pdftoppm') else None
+    if in_tmux() and kind in ('image', 'svg') and shutil.which('shw'):
+        return ['shw', '--offline', '--placeholders']
     if not all(shutil.which(t) for t in NEEDS.get(kind, [])):
         return None
     return next((r for r in READERS.get(kind, []) if shutil.which(r[0])), None)
 
 
+def in_tmux():
+    return bool(os.environ.get('TMUX') and os.environ.get('TMUX_PANE'))
+
+
 def study(folder='.'):
-    folder = Path(folder).resolve()
-    tab = herdr('tab', 'create', '--workspace', os.environ['HERDR_WORKSPACE_ID'], '--cwd', str(folder),
-                '--label', folder.name, '--env', 'DOCVIEW=1', '--focus')
-    pane = tab['root_pane']['pane_id']
-    herdr('pane', 'rename', pane, 'Files')
-    herdr('pane', 'run', pane, 'exec ' + shlex.quote(str(SELF)) + ' browse')
+    folder = Path(folder).expanduser().resolve()
+    if not folder.is_dir():
+        sys.exit(f'Not a folder: {folder}')
+    if not shutil.which('tmux') or not shutil.which('yazi'):
+        sys.exit('Docview needs tmux and yazi on PATH.')
+    name = re.sub(r'[^\w .+-]', '_', folder.name) or 'Docview'
+    launch = ['new-window'] if in_tmux() else ['-L', 'docview', 'new-session']
+    # tmux expands formats in -c and parses a trailing semicolon as a command separator.
+    cwd = str(folder).replace('#', '##') + '/.'
+    os.execvp('tmux', ['tmux', *launch, '-n', name, '-c', cwd, str(SELF), 'browse'])
 
 
 def browse():
+    os.environ['DOCVIEW'] = '1'
+    os.environ['PATH'] = str(SELF.parent) + os.pathsep + os.environ['PATH']
     os.environ['YAZI_CONFIG_HOME'] = str(YAZI_CONFIG)
     os.execvp('yazi', ['yazi'])
 
@@ -103,11 +119,57 @@ def start(cmd, path):
     sp.Popen([*cmd, str(path)], stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
 
 
+def tmux(*args):
+    result = sp.run(['tmux', *args], text=True, capture_output=True, timeout=10)
+    if result.returncode:
+        sys.exit(result.stderr.strip() or f'tmux {args[0]} failed')
+    return result.stdout.strip()
+
+
+def split_tmux(path, kind):
+    browser = os.environ['TMUX_PANE']
+    layout = tmux('list-panes', '-t', browser, '-F',
+                  '#{pane_id} #{pane_width} #{pane_height} #{pane_dead} #{@docview_owner}')
+    panes = {}
+    for line in layout.splitlines():
+        pane, width, height, dead, *owner = line.split()
+        if dead == '0' and (pane == browser or owner == [browser]):
+            panes[pane] = int(width), int(height)
+    if browser not in panes:
+        sys.exit('The file browser pane is no longer available.')
+    size = panes.pop(browser)
+    if not panes and os.environ.get('DOCVIEW'):
+        target = browser
+        split = ['-h', '-b', '-l', f'{round(100 * (1 - BROWSER_SHARE))}%']
+    else:
+        target = max(panes, key=lambda p: panes[p][0] * panes[p][1], default=browser)
+        width, height = panes.get(target, size)
+        split = ['-h' if width >= SIDE_BY_SIDE * height else '-v']
+    # Keep even newlines and trailing semicolons out of tmux's command parser.
+    file_env = 'DOCVIEW_FILE_HEX=' + os.fsencode(path).hex()
+    # Terminal capability replies reach only the active pane. A detached PDF starts blank.
+    graphics = kind in ('pdf', 'word', 'deck') or (kind in ('image', 'svg') and shutil.which('shw'))
+    pane = tmux('split-window', '-P' if graphics else '-dP', '-F', '#{pane_id}', '-t', target, *split,
+                '-c', '#{pane_current_path}', '-e', file_env, str(SELF), 'read')
+    tmux('set-option', '-p', '-t', pane, '@docview_owner', browser)
+    if graphics:
+        # The first Kitty placeholder confirms the probe finished. Don't undo a user's pane switch.
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline:
+            if '\U0010eeee' in tmux('capture-pane', '-p', '-t', pane):
+                break
+            time.sleep(0.05)
+        tmux('if-shell', '-F', '-t', pane, '#{pane_active}', 'select-pane -t ' + browser)
+
+
 def open_beside(path):
-    browser = os.environ['HERDR_PANE_ID']
-    window = window_app(path, kind_of(path))
+    kind = kind_of(path)
+    window = window_app(path, kind)
     if window:
         return start(window, path)
+    if in_tmux():
+        return split_tmux(path, kind)
+    browser = os.environ['HERDR_PANE_ID']
     # The path travels as an environment value, never as typed shell text.
     env = ['--env', f'DOCVIEW_FILE={path}', '--env', 'DOCVIEW=1']
     panes = herdr('pane', 'layout', '--pane', browser)['layout']['panes']
@@ -138,7 +200,7 @@ def open_beside(path):
 
 
 def open_here(path):
-    """Outside Herdr: the reader takes this terminal until it exits; a desktop app opens its own window."""
+    """Without a multiplexer the reader takes this terminal until it exits."""
     window = window_app(path, kind_of(path))
     # Yazi gives a command the terminal only when it blocks; otherwise the file goes to a desktop app.
     if window or not sys.stdin.isatty():
@@ -334,12 +396,15 @@ def target_of(path):
 
 
 def read():
-    path = Path(os.environ['DOCVIEW_FILE'])
-    herdr_env = {k: v for k, v in os.environ.items() if k.startswith('HERDR_')}
+    encoded = os.environ.pop('DOCVIEW_FILE_HEX', None)
+    path = Path(os.fsdecode(bytes.fromhex(encoded)) if encoded else os.environ['DOCVIEW_FILE'])
+    herdr_env = {} if in_tmux() else {k: v for k, v in os.environ.items() if k.startswith('HERDR_')}
     for k in [k for k in os.environ if k.startswith(('HERDR_', 'DOCVIEW'))]:
         del os.environ[k]
     try:
         cmd, target = target_of(path)
+        if cmd[0] == 'yazi':
+            os.environ['YAZI_CONFIG_HOME'] = str(HERE / 'pdf')
         if cmd[0] in HERDR_AWARE:
             os.environ.update(herdr_env)
         os.execvp(cmd[0], cmd + [str(target)])
@@ -350,13 +415,16 @@ def read():
 
 def main():
     cmd, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ('', [])
-    if cmd == 'study' and len(args) <= 1:
+    if not cmd:
+        study()
+    elif cmd == 'study' and len(args) <= 1:
         study(*args)
     elif cmd == 'browse':
         browse()
     elif cmd == 'open' and args:
+        opener = open_beside if in_tmux() or 'HERDR_PANE_ID' in os.environ else open_here
         for a in args:
-            (open_beside if 'HERDR_PANE_ID' in os.environ else open_here)(Path(a).resolve())
+            opener(Path(a).resolve())
     elif cmd == 'read':
         read()
     elif cmd == 'convert' and len(args) == 1:
@@ -368,6 +436,10 @@ def main():
             sys.exit(f'Could not open {path.name}: {e}')
         # The JupyterLab token stays off the screen and out of scrollback.
         print(r[0], re.sub(r'token=[^&]+', 'token=<hidden>', str(target)))
+    elif cmd in ('-h', '--help'):
+        print(__doc__)
+    elif not args and Path(cmd).expanduser().is_dir():
+        study(cmd)
     else:
         sys.exit(__doc__)
 

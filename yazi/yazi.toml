@@ -2,6 +2,10 @@
 [mgr]
 ratio = [0, 1, 0]
 
+# The browser shares Yazi's preview cache with the full-size PDF reader.
+[plugin]
+preloaders = []
+
 [opener]
 docview = [
 	{ run = "docview open %s", desc = "Open beside the browser", for = "unix" },

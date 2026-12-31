@@ -1,0 +1,12 @@
+[mgr]
+keymap = [
+    { on = "<Down>", run = "seek 1", desc = "Next page" },
+    { on = "<Up>", run = "seek -1", desc = "Previous page" },
+    { on = "<PageDown>", run = "seek 1", desc = "Next page" },
+    { on = "<PageUp>", run = "seek -1", desc = "Previous page" },
+    { on = "<Space>", run = "seek 1", desc = "Next page" },
+    { on = "<Home>", run = "peek 0", desc = "First page" },
+    { on = "q", run = "quit", desc = "Close reader" },
+    { on = "<Esc>", run = "quit", desc = "Close reader" },
+    { on = "<C-c>", run = "quit", desc = "Close reader" },
+]
